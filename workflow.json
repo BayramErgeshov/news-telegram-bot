@@ -1,0 +1,291 @@
+{
+  "name": "Sber Bank News Digest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 2
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        176,
+        0
+      ],
+      "id": "4faee298-1899-4ec1-bb1a-a9bc2ef40e42",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\n\nfunction stripHtml(html) {\n  return html ? html.replace(/<[^>]*>/g, '').trim() : '';\n}\n\nfunction parseRSS(xmlData, sourceName) {\n  const titleRegex = /<title><!\\[CDATA\\[(.*?)\\]\\]><\\/title>|<title>(.*?)<\\/title>/g;\n  const descRegex = /<description><!\\[CDATA\\[(.*?)\\]\\]><\\/description>|<description>(.*?)<\\/description>/g;\n  const linkRegex = /<link>(.*?)<\\/link>|<link\\s+href=\"(.*?)\"/g;\n\n  const titles = [];\n  const descs = [];\n  const links = [];\n\n  let match;\n  let count = 0;\n\n  while ((match = titleRegex.exec(xmlData)) !== null && count < 6) {\n    if (count > 0) titles.push(match[1] || match[2] || '');\n    count++;\n  }\n  count = 0;\n  while ((match = descRegex.exec(xmlData)) !== null && count < 6) {\n    if (count > 0) descs.push(stripHtml(match[1] || match[2] || ''));\n    count++;\n  }\n  count = 0;\n  while ((match = linkRegex.exec(xmlData)) !== null && count < 6) {\n    if (count > 0) links.push(match[1] || match[2] || '');\n    count++;\n  }\n\n  titles.forEach((title, i) => {\n    if (title && title.length > 10) {\n      results.push({\n        json: {\n          title: title,\n          description: descs[i] || '',\n          link: links[i] || '',\n          source: sourceName\n        }\n      });\n    }\n  });\n}\n\nitems.forEach(item => {\n  const data = item.json.data || '';\n  const url = item.json.$response?.url || item.json.url || '';\n  \n  let sourceName = 'Новости';\n  if (url.includes('rbc') || url.includes('rbcnews')) sourceName = 'РБК';\n  else if (url.includes('banki')) sourceName = 'Banki.ru';\n  else if (url.includes('kommersant')) sourceName = 'Коммерсантъ';\n  \n  parseRSS(data, sourceName);\n});\n\nreturn results.slice(0, 15);"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        784,
+        0
+      ],
+      "id": "5689e71a-9efd-446b-9c8f-d42651f8995f",
+      "name": "Parse RSS"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.telegram.org/bot{{TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "{{TELEGRAM_CHAT_ID}}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.summary }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1824,
+        0
+      ],
+      "id": "a9781403-cba9-4ea0-8137-26b7dca4619d",
+      "name": "Send to Telegram"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{GROQ_API_KEY}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "=application/json",
+        "body": "={{ $json.groq_body }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1408,
+        0
+      ],
+      "id": "a30cad84-2a87-42f4-89ca-29ddf030fa38",
+      "name": "Summarize via Groq LLM"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nreturn items.map(item => ({\n  json: {\n    summary: item.json.choices[0].message.content,\n    source: item.json.source || 'РБК',\n    link: item.json.link || ''\n  }\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1616,
+        0
+      ],
+      "id": "8e9de9fb-5817-44f8-a125-228241b6153b",
+      "name": "Extract Summary"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nreturn items.map(item => ({\n  json: {\n    title: item.json.title,\n    description: item.json.description,\n    source: item.json.source,\n    link: item.json.link,\n    groq_body: JSON.stringify({\n      model: \"llama-3.3-70b-versatile\",\n      messages: [{\n        role: \"user\",\n        content: \"Ты редактор новостного канала российского банка. Сделай короткую выжимку этой новости для сотрудников банка в 2-3 предложения на русском языке. Начни с эмодзи по теме. Новость: \" + item.json.title + \". \" + item.json.description\n      }]\n    })\n  }\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        992,
+        0
+      ],
+      "id": "7eaf7b1a-4c98-49a1-94a6-ae01b80b95b6",
+      "name": "Build Groq Prompt"
+    },
+    {
+      "parameters": {
+        "url": "https://www.banki.ru/xml/news.rss",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        384,
+        -176
+      ],
+      "id": "d76a05e4-a928-4af4-a21b-f39f39b28cbb",
+      "name": "Fetch Banki.ru RSS"
+    },
+    {
+      "parameters": {
+        "url": "https://rssexport.rbc.ru/rbcnews/news/30/full.rss",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        384,
+        0
+      ],
+      "id": "41daa75f-f8a1-4613-b766-600808b41356",
+      "name": "Fetch RBK RSS"
+    },
+    {
+      "parameters": {
+        "numberInputs": 3
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        592,
+        0
+      ],
+      "id": "eec867d2-5bbf-4a2b-929a-da175550bf47",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\n// Ключевые слова для банковских и финансовых новостей\nconst keywords = [\n  'банк', 'банки', 'банков', 'кредит', 'ставка', 'цб', 'цбрф',\n  'рубль', 'рублей', 'валюта', 'доллар', 'евро', 'финанс',\n  'инфляц', 'экономик', 'вклад', 'ипотек', 'инвестиц',\n  'акци', 'биржа', 'облигаци', 'минфин', 'бюджет',\n  'платеж', 'перевод', 'эквайр', 'процент'\n];\n\nconst filtered = items.filter(item => {\n  const text = (item.json.title + ' ' + item.json.description).toLowerCase();\n  return keywords.some(keyword => text.includes(keyword));\n});\n\n// Если нет релевантных новостей — возвращаем пустой массив\nif (filtered.length === 0) {\n  return [{ json: { skip: true } }];\n}\n\nreturn filtered;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ],
+      "id": "3f12a9f0-8ce3-4614-9eae-da1e55b73d51",
+      "name": "Filter Bank-Related News"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch RBK RSS",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Banki.ru RSS",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Parse RSS": {
+      "main": [
+        [
+          {
+            "node": "Build Groq Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize via Groq LLM": {
+      "main": [
+        [
+          {
+            "node": "Extract Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Summary": {
+      "main": [
+        [
+          {
+            "node": "Send to Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Groq Prompt": {
+      "main": [
+        [
+          {
+            "node": "Filter Bank-Related News",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch RBK RSS": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Parse RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Banki.ru RSS": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Bank-Related News": {
+      "main": [
+        [
+          {
+            "node": "Summarize via Groq LLM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}
